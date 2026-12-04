@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+  <title>Books</title>
+  <style>
+    :root { --frame: #1b1d21; --ink: #f2f3f5; --ink-2: #a3a8b3; --accent: #3b8cf0; --danger: #ff8a80; }
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; background: var(--frame); color: var(--ink); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-app-region: drag; }
+    main { display: grid; gap: 14px; justify-items: center; text-align: center; max-width: 420px; padding: 24px; }
+    h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.01em; }
+    p { margin: 0; color: var(--ink-2); }
+    .bar { width: 180px; height: 3px; border-radius: 3px; background: rgb(255 255 255 / 0.12); overflow: hidden; }
+    .bar::after { content: ""; display: block; width: 40%; height: 100%; border-radius: 3px; background: var(--accent); animation: slide 1.2s ease-in-out infinite; }
+    @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
+    @media (prefers-reduced-motion: reduce) { .bar::after { animation: none; width: 100%; opacity: 0.6; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Books</h1>
+    <div class="bar" role="progressbar" aria-label="Starting"></div>
+    <p>Starting your books. The first launch takes about a minute while the database is set up.</p>
+  </main>
+</body>
+</html>

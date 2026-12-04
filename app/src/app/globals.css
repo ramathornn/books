@@ -1,0 +1,357 @@
+@import "tailwindcss";
+
+/* Theme tokens. Light is the default; html[data-theme="dark"] swaps the values.
+   Components use the Tailwind utilities generated from these (bg-surface, text-ink,
+   border-line, bg-accent ...), never a literal colour. */
+:root,
+.paper-light,
+.invoice-preview-card {
+  --canvas: #fafaf9;
+  --surface: #ffffff;
+  --surface-2: #f4f4f2;
+  --surface-3: #ebebe8;
+  --line: #e8e8e4;
+  --line-strong: #d3d3ce;
+  --ink: #18191b;
+  --ink-2: #6b6f76;
+  --ink-3: #9a9ea5;
+  --accent: #0b6bd9;
+  --accent-hover: #0a5fc2;
+  --accent-soft: #e6f0fc;
+  --accent-line: #b9d4f5;
+  --accent-text: #0a5fc2;
+  --contrast: #18191b;
+  --ok: #1b6b3b;
+  --ok-soft: #e2f4e9;
+  --ok-line: #b5dcc3;
+  --ok-solid: #23874b;
+  --warn: #7a5300;
+  --warn-soft: #fbf0d5;
+  --warn-line: #ecd28f;
+  --warn-solid: #d99a00;
+  --danger: #a82d14;
+  --danger-soft: #fce8e3;
+  --danger-line: #f1bfb4;
+  --danger-solid: #c93a1e;
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px rgb(0 0 0 / 0.05);
+}
+:root {
+  --frame: #1b1d20;
+  --frame-2: #2a2d32;
+  --frame-ink: #f1f1ef;
+  --frame-ink-2: #9a9fa7;
+  --font-heading: var(--font-body);
+  color-scheme: light;
+}
+html[data-theme="dark"] {
+  --canvas: #0d0e10;
+  --surface: #15171a;
+  --surface-2: #1d2024;
+  --surface-3: #262a2f;
+  --line: #282b30;
+  --line-strong: #3a3e45;
+  --ink: #ededeb;
+  --ink-2: #9197a0;
+  --ink-3: #6f757e;
+  --accent: #1f74e0;
+  --accent-hover: #2b82ee;
+  --accent-soft: #132640;
+  --accent-line: #1e3d66;
+  --accent-text: #7db4f8;
+  --contrast: #2a2d32;
+  --ok: #5fd39b;
+  --ok-soft: #11281d;
+  --ok-line: #1d4631;
+  --ok-solid: #2f9d5b;
+  --warn: #e8bd5a;
+  --warn-soft: #2c2410;
+  --warn-line: #4d3f17;
+  --warn-solid: #c99a2e;
+  --danger: #f5826c;
+  --danger-soft: #301713;
+  --danger-line: #5a2a22;
+  --danger-solid: #d2452a;
+  --card-shadow: none;
+  --frame: #0d0e10;
+  --frame-2: #1d2024;
+  color-scheme: dark;
+}
+/* Printed and client-facing documents stay paper-white in either theme. */
+html[data-theme="dark"] .paper-light,
+html[data-theme="dark"] .invoice-preview-card {
+  color-scheme: light;
+  color: var(--ink);
+}
+
+@theme inline {
+  --color-background: var(--canvas);
+  --color-foreground: var(--ink);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-line);
+  --color-accent-text: var(--accent-text);
+  --color-contrast: var(--contrast);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-ok-line: var(--ok-line);
+  --color-ok-solid: var(--ok-solid);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-line);
+  --color-warn-solid: var(--warn-solid);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-line);
+  --color-danger-solid: var(--danger-solid);
+  --color-frame: var(--frame);
+  --color-frame-2: var(--frame-2);
+  --color-frame-ink: var(--frame-ink);
+  --color-frame-ink-2: var(--frame-ink-2);
+  --radius-md: 0.625rem;
+  --radius-lg: 1rem;
+  --font-sans: var(--font-body);
+  --font-heading: var(--font-body);
+  --font-mono: ui-monospace, monospace;
+}
+
+/* All element defaults in @layer base so Tailwind utilities (in @layer utilities) win. */
+@layer base {
+  html,
+  body {
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 24px;
+  }
+
+  h1 {
+    font-family: var(--font-body);
+    font-size: 24px;
+    line-height: 32px;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.015em;
+  }
+  @media (min-width: 640px) {
+    h1 {
+      font-size: 28px;
+      line-height: 36px;
+    }
+  }
+
+  h2 {
+    font-family: var(--font-body);
+    font-size: 18px;
+    line-height: 26px;
+    font-weight: 600;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+  }
+
+  h3 {
+    font-family: var(--font-body);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  a {
+    color: var(--accent-text);
+    text-decoration: none;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+  /* Never underline nav links inside the sidebar on hover */
+  aside a:hover,
+  aside a {
+    text-decoration: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/* Global cursor styles */
+button:not(:disabled),
+a[href],
+[role="button"]:not([aria-disabled="true"]),
+[role="link"],
+[role="menuitem"]:not([aria-disabled="true"]),
+[role="tab"]:not([aria-disabled="true"]),
+[role="option"]:not([aria-disabled="true"]),
+[role="checkbox"]:not([aria-disabled="true"]),
+[role="radio"]:not([aria-disabled="true"]),
+[role="switch"]:not([aria-disabled="true"]),
+summary,
+label[for],
+input[type="checkbox"]:not(:disabled),
+input[type="radio"]:not(:disabled),
+input[type="submit"]:not(:disabled),
+input[type="button"]:not(:disabled),
+input[type="reset"]:not(:disabled),
+input[type="file"]:not(:disabled),
+select:not(:disabled),
+[onclick] {
+  cursor: pointer;
+}
+
+button:disabled,
+[aria-disabled="true"],
+input:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+}
+
+/* Remove number spinners */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-3);
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-hide {
+  scrollbar-width: none;
+}
+
+/* Card */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--card-shadow);
+}
+
+/* Panels: any bordered surface block picks up the soft card shadow (none in dark). */
+.bg-surface.rounded-lg.border-line {
+  box-shadow: var(--card-shadow);
+}
+
+/* Table hover */
+.table-row-hover:hover {
+  background: var(--surface-2);
+}
+
+/* Show row actions on hover next to the amount */
+.table-row-hover .row-actions {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.table-row-hover:hover .row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.table-row-hover:hover {
+  background: var(--surface-2);
+}
+
+/* Stat tile carousel */
+@keyframes fade-cycle {
+  0%, 40% {
+    opacity: 0.6;
+  }
+  50%, 90% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0.6;
+  }
+}
+.animate-fade-cycle {
+  animation: fade-cycle 6s ease-in-out infinite;
+}
+
+/* Sidebar base */
+.sidebar {
+  background: var(--frame);
+  color: var(--frame-ink);
+}
+
+/* Print: only portrait card prints */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+@media print {
+  body {
+    background: white !important;
+    margin: 0;
+    padding: 0;
+  }
+  .sidebar,
+  nav,
+  header,
+  aside,
+  [class*="sidebar"],
+  [class*="Sidebar"],
+  [class*="Topbar"],
+  [class*="topbar"],
+  [data-print="hide"],
+  .print\:hidden {
+    display: none !important;
+  }
+  .ml-\[240px\],
+  .ml-\[200px\],
+  .app-sheet {
+    margin: 0 !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+  .print-invoice-page {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  .invoice-preview-card {
+    min-height: 0 !important;
+    box-shadow: none !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .invoice-preview-card table { page-break-inside: auto; }
+  .invoice-preview-card tr { page-break-inside: avoid; page-break-after: auto; }
+  .invoice-preview-card thead { display: table-header-group; }
+  .invoice-preview-card tfoot { display: table-footer-group; }
+  /* Keep table rows intact across pages */
+  .table-row-hover { break-inside: avoid; }
+}

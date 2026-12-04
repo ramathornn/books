@@ -1,0 +1,64 @@
+{
+  "name": "books-desktop",
+  "productName": "Books",
+  "version": "0.1.0",
+  "description": "Books for Mac: invoicing, accounting and forecasting that runs entirely on your computer.",
+  "license": "MIT",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "prepare-app": "node scripts/prepare.mjs",
+    "start": "electron .",
+    "pack": "node scripts/prepare.mjs && electron-builder --mac dir",
+    "dist": "node scripts/prepare.mjs && electron-builder --mac dmg zip"
+  },
+  "devDependencies": {
+    "@embedded-postgres/darwin-arm64": "16.16.0-beta.19",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "ca.ugomedia.books",
+    "productName": "Books",
+    "copyright": "Copyright \u00a9 2026 UGO Media Inc.",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "main.cjs",
+      "loading.html",
+      "package.json"
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.finance",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.icns",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "resources/entitlements.mac.plist",
+      "entitlementsInherit": "resources/entitlements.mac.plist",
+      "minimumSystemVersion": "12.0",
+      "notarize": false
+    },
+    "dmg": {
+      "title": "Books ${version}"
+    },
+    "afterPack": "scripts/after-pack.cjs"
+  },
+  "author": "UGO Media Inc."
+}
