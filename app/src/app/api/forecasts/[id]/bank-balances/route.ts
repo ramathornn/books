@@ -15,11 +15,16 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
   const parsed = await parseBody(request, forecastBankBalanceSchema)
   if ('error' in parsed) return parsed.error
   const d = parsed.data
+  if (d.amount === null) {
+    await prisma.forecastBankBalance.deleteMany({ where: { scenarioId: id, monthIndex: d.monthIndex } })
+    return Response.json({ monthIndex: d.monthIndex, cleared: true })
+  }
+  const amount = d.amount
   await ensureMonthCount(id, d.monthIndex)
   const snap = await prisma.forecastBankBalance.upsert({
     where: { scenarioId_monthIndex: { scenarioId: id, monthIndex: d.monthIndex } },
-    create: { scenarioId: id, monthIndex: d.monthIndex, day: d.day, amount: d.amount },
-    update: { day: d.day, amount: d.amount },
+    create: { scenarioId: id, monthIndex: d.monthIndex, day: d.day, amount },
+    update: { day: d.day, amount },
     select: { monthIndex: true, day: true, amount: true },
   })
   return Response.json({ monthIndex: snap.monthIndex, day: snap.day, amount: Number(snap.amount) })

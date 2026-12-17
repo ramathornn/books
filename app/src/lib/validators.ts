@@ -355,15 +355,17 @@ export const forecastCategorySchema = z.object({ name: forecastName })
 export const forecastBankBalanceSchema = z.object({
   monthIndex: z.number().int().min(0).max(239),
   day: z.number().int().min(1).max(31).default(1),
-  amount: z.number().finite(),
+  // null removes the recorded balance for that month (same as DELETE, but usable with an API token).
+  amount: z.number().finite().nullable(),
 })
 
 export const forecastFlowDaySchema = z.object({
   rowId: z.string(),
   monthIndex: z.number().int().min(0).max(239),
-  day: z.union([z.number().int().min(1).max(31), z.literal('last')]),
-  scope: z.enum(['month', 'onward', 'row']),
-})
+  day: z.union([z.number().int().min(1).max(31), z.literal('last')]).optional(),
+  // 'clear' removes any day set at that month, back to the default (same as DELETE, but usable with an API token).
+  scope: z.enum(['month', 'onward', 'row', 'clear']),
+}).refine((d) => d.scope === 'clear' || d.day !== undefined, { message: 'day is required unless scope is clear', path: ['day'] })
 
 export const forecastAssetSchema = z.object({
   name: forecastName,
