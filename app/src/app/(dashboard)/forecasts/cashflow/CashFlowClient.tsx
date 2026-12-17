@@ -1,125 +1,368 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+// Cash flow as a timeline: start from the balance you have today, walk back to
+// see where things were and forward to see where they are going. Business and
+// personal share one set of dates, and every income or expense line is a pill
+// on the day it moves money. Lines and amounts come from the Income and
+// Expenses pages; this page only places them in time.
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useForecast } from '@/components/forecasts/ForecastProvider'
-import { AreaChart, BarChart, CHART_COLORS } from '@/components/forecasts/charts'
-import CashFlowChart from '@/components/forecasts/CashFlowChart'
-import CashFlowTimeline from '@/components/forecasts/CashFlowTimeline'
-import { Card, Hero, iconBtnDanger, TrashIcon } from '@/components/forecasts/ui'
+import { Card, Hero, MetricGrid } from '@/components/forecasts/ui'
 import { fmtMoney } from '@/lib/forecasts/computed'
 import { balanceAt, buildEvents, computeBase, pickAnchor } from '@/lib/forecasts/dailyBalance'
-import { currentMonthIndex, daysInMonth } from '@/lib/forecasts/months'
+import { setFlowDay as withFlowDay } from '@/lib/forecasts/flowDays'
+import { MONTH_NAMES, daysInMonth, monthLabel, parseMonthLabel } from '@/lib/forecasts/months'
+import type { ForecastData, Rates } from '@/lib/forecasts/types'
 import { toast } from '@/lib/toast'
 
+type RowSection = 'income' | 'expenses'
+/** One line's payment day in one month. */
+interface Move { section: RowSection; row: string; monthIdx: number }
+interface Drag extends Move { side: string; key: string; from: number; day: number }
+interface Chip { key: string; off: number; amount: number; text: string; width: number; move: Move | null }
+interface Placed extends Chip { x: number; y: number; anchorY: number }
+interface Lane { id: string; name: string; kind: ForecastData['kind']; today: number; start: number; points: number[]; low: { off: number; bal: number }; end: number; chips: Chip[] }
+/** One scenario on the page and how to save changes to it. */
+interface Side {
+  data: ForecastData
+  setBalance: (monthIdx: number, amount: number, day: number) => void
+  clearBalance: (monthIdx: number) => void
+  moveDay: (m: Move, day: number) => void
+}
+
+const SPAN = 30 // days on screen
+const W = 1100, L = 78, R = 84, PLOT_W = W - L - R, PLOT_H = 240, PLOT_PAD = 16, CHIP_H = 20, CHIP_GAP = 3
+const signed = (n: number) => `${n < 0 ? '−' : '+'}${fmtMoney(Math.abs(n))}`
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
+
+/** Day arithmetic relative to today (offset 0). */
+function calendar(today: Date) {
+  const dateAt = (off: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + off)
+  const endOf = (off: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + off, 23, 59, 59, 999)
+  const offsetOf = (d: Date) => Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - today.getTime()) / 86400000)
+  const label = (off: number) => (off === 0 ? 'today' : `${MONTH_NAMES[dateAt(off).getMonth()]} ${dateAt(off).getDate()}`)
+  return { dateAt, endOf, offsetOf, label }
+}
+
+/** End-of-day balances across a window, from the scenario's own lines and its latest recorded balance. */
+function buildLane(data: ForecastData, rates: Rates, today: Date, start: number, span: number, drag: Drag | null): Lane {
+  const cal = calendar(today)
+  // While a pill is being dragged, show the result of dropping it where it is.
+  const d = drag && drag.side === data.id ? { ...data, flowDays: withFlowDay(data.flowDays, drag.section, drag.row, drag.monthIdx, drag.day, 'month') } : data
+  const events = buildEvents(d, rates)
+  const base = computeBase(events, pickAnchor(d))
+  const end = start + span
+  const points: number[] = []
+  for (let off = start; off <= end; off++) points.push(balanceAt(base, events, cal.endOf(off)))
+  // The low that matters is the one still ahead; in a window that is all past, the low of that window.
+  const from = end < 0 ? start : Math.max(start, 0)
+  let low = { off: from, bal: points[from - start] }
+  for (let off = from; off <= end; off++) if (points[off - start] < low.bal) low = { off, bal: points[off - start] }
+
+  const first = cal.dateAt(start).getTime(), last = cal.endOf(end).getTime()
+  const chips: Chip[] = []
+  events.forEach((e, i) => {
+    if (e.t < first || e.t > last || e.section === 'receivables') return
+    const section: RowSection = e.section
+    // Only a line the user owns in that month can be moved; Books-dated events stay where Books put them.
+    const ownRow = d.ids.rows[section]?.[e.label] !== undefined
+    const booksOwned = !!d.linked?.[section]?.[e.label] && (d.linkedOverride?.[section]?.[e.label]?.[e.monthIdx] ?? true)
+    const move = ownRow && !booksOwned ? { section, row: e.label, monthIdx: e.monthIdx } : null
+    const name = e.label.length > 24 ? `${e.label.slice(0, 23)}…` : e.label
+    const text = `${name} ${signed(e.amount)}`
+    chips.push({ key: move ? `${section}|${e.label}|${e.monthIdx}` : `books|${i}`, off: cal.offsetOf(e.date), amount: e.amount, text, width: text.length * 6.3 + 16, move })
+  })
+  return { id: data.id, name: data.name, kind: data.kind, today: balanceAt(base, events, cal.endOf(0)), start, points, low, end: points[points.length - 1], chips }
+}
+
+/** Round axis values for a balance range: about four evenly spaced dollar amounts. */
+function axis(min: number, max: number): number[] {
+  const raw = (max - min || Math.abs(max) || 1000) / 4
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((v) => v >= raw)!
+  const ticks: number[] = []
+  for (let v = Math.floor(min / step) * step; v < max + step; v += step) ticks.push(Math.round(v))
+  return ticks
+}
+
+/**
+ * Put each pill on the line at the day it moves the balance. When two would
+ * overlap (same day, or neighbours), the later one slides up or down to the nearest free spot.
+ */
+function placeOnLine(chips: Chip[], X: (off: number) => number, lineY: (c: Chip) => number, top: number, reserved: { x: number; y: number; w: number; h: number }[]): Placed[] {
+  const taken = [...reserved]
+  const free = (x: number, y: number, w: number) => !taken.some((t) => x < t.x + t.w + 4 && x + w + 4 > t.x && y < t.y + t.h + CHIP_GAP && y + CHIP_H + CHIP_GAP > t.y)
+  const out: Placed[] = []
+  for (const c of chips) {
+    const x = clamp(X(c.off) - c.width / 2, L + 2, W - c.width - 4)
+    const want = lineY(c) - CHIP_H / 2
+    let y = clamp(want, top, top + PLOT_H - CHIP_H)
+    for (let k = 0; k < 24; k++) {
+      // Try the line itself, then alternate a row above, a row below, two above…
+      const tryY = want + (k % 2 ? -1 : 1) * Math.ceil(k / 2) * (CHIP_H + CHIP_GAP)
+      if (tryY < top || tryY > top + PLOT_H - CHIP_H) continue
+      if (free(x, tryY, c.width)) { y = tryY; break }
+    }
+    taken.push({ x, y, w: c.width, h: CHIP_H })
+    out.push({ ...c, x, y, anchorY: want + CHIP_H / 2 })
+  }
+  return out
+}
+
+const LINE: Record<ForecastData['kind'], string> = { business: 'var(--accent)', personal: 'var(--ok-solid)' }
+
+function Timeline({ lanes, today, start, span, dragKey, canDrag, onDragStart, onDragTo, onDragEnd }: {
+  lanes: Lane[]; today: Date; start: number; span: number; dragKey: string | null; canDrag: boolean
+  onDragStart: (laneId: string, chip: Chip) => void; onDragTo: (off: number) => void; onDragEnd: () => void
+}) {
+  const cal = calendar(today)
+  const end = start + span
+  const X = (off: number) => L + ((off - start) / span) * PLOT_W
+  const tops: number[] = []
+  let height = 22
+  for (let i = 0; i < lanes.length; i++) { tops.push(height + 26); height += PLOT_H + 70 }
+  const offs = Array.from({ length: span + 1 }, (_, i) => start + i)
+  const todayIn = start <= 0 && end >= 0
+  const move = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragKey) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const px = ((e.clientX - r.left) * W) / r.width
+    onDragTo(clamp(Math.round(start + ((px - L) / PLOT_W) * span), start, end))
+  }
+  return (
+    <svg viewBox={`0 0 ${W} ${height}`} className="block w-full min-w-[860px] select-none" style={{ touchAction: 'none' }} role="img" aria-label={`Day-by-day balance from ${cal.label(start)} to ${cal.label(end)}`} onPointerMove={move} onPointerUp={onDragEnd} onPointerLeave={onDragEnd}>
+      {offs.filter((o) => cal.dateAt(o).getDate() === 1).map((o) => <text key={o} x={X(o) + 4} y={12} fontSize={11} fontWeight={600} fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getFullYear()}</text>)}
+      {todayIn && <text x={X(0)} y={12} fontSize={11} fontWeight={600} textAnchor="middle" fill="var(--accent-text)">Today</text>}
+      {lanes.map((l, i) => {
+        const top = tops[i]
+        const ticks = axis(Math.min(...l.points), Math.max(...l.points))
+        const lo = ticks[0], hi = ticks[ticks.length - 1]
+        const Y = (b: number) => top + PLOT_PAD + (1 - (b - lo) / (hi - lo || 1)) * (PLOT_H - PLOT_PAD * 2)
+        const at = (off: number) => l.points[clamp(off - start, 0, l.points.length - 1)]
+        const lowLabel = { x: Math.min(X(l.low.off) + 8, W - R - 130), y: Y(l.low.bal) + 6, w: 136, h: 16 }
+        const placed = placeOnLine(l.chips, X, (c) => Y(at(c.off)), top, [lowLabel])
+        // The account balance, one point per day.
+        const d = l.points.map((b, k) => `${k ? 'L' : 'M'}${X(start + k)},${Y(b)}`).join(' ')
+        const negative = l.low.bal < 0
+        return (
+          <g key={l.id}>
+            {start < 0 && <rect x={X(start)} y={top} width={X(Math.min(0, end)) - X(start)} height={PLOT_H} fill="var(--surface-2)" opacity={0.6} />}
+            {offs.map((o) => {
+              const firstOfMonth = cal.dateAt(o).getDate() === 1
+              if (!firstOfMonth && (o - start) % 2 !== 0) return null
+              return <line key={o} x1={X(o)} x2={X(o)} y1={top} y2={top + PLOT_H} stroke={firstOfMonth ? 'var(--line-strong)' : 'var(--line)'} strokeWidth={1} />
+            })}
+            {offs.filter((o) => (o - start) % 2 === 0).map((o) => <text key={o} x={X(o)} y={top + PLOT_H + 14} fontSize={11} textAnchor="middle" fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getDate()}</text>)}
+            {ticks.map((t) => (
+              <g key={t}>
+                <line x1={X(start)} x2={X(end)} y1={Y(t)} y2={Y(t)} stroke={t === 0 && lo < 0 ? 'var(--danger-solid)' : 'var(--line)'} strokeWidth={1} strokeDasharray={t === 0 && lo < 0 ? '4 3' : undefined} />
+                <text x={L - 8} y={Y(t) + 4} fontSize={11} textAnchor="end" fill="var(--ink-2)" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(t)}</text>
+              </g>
+            ))}
+            {todayIn && <line x1={X(0)} x2={X(0)} y1={top} y2={top + PLOT_H} stroke="var(--accent)" strokeWidth={1.5} />}
+            <text x={L} y={top - 10} fontSize={13} fontWeight={600} fill="var(--ink)">{l.name}<tspan dx={10} fontSize={12} fontWeight={400} fill="var(--ink-2)">{fmtMoney(l.today)} today</tspan></text>
+            <path d={`${d} L${X(end)},${top + PLOT_H} L${X(start)},${top + PLOT_H} Z`} fill={LINE[l.kind]} opacity={0.07} />
+            <path d={d} fill="none" stroke={LINE[l.kind]} strokeWidth={2.5} strokeLinejoin="round" />
+            <circle cx={X(l.low.off)} cy={Y(l.low.bal)} r={4.5} fill={negative ? 'var(--danger-solid)' : 'var(--warn-solid)'} stroke="var(--surface)" strokeWidth={2} />
+            <text x={lowLabel.x} y={lowLabel.y + 12} fontSize={11.5} fontWeight={600} fill={negative ? 'var(--danger)' : 'var(--warn)'} style={{ fontVariantNumeric: 'tabular-nums' }}>Low {fmtMoney(l.low.bal)}, {cal.label(l.low.off)}</text>
+            <text x={X(end) + 8} y={Y(l.end) + 4} fontSize={12} fontWeight={600} fill="var(--ink)" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(l.end)}</text>
+            {/* A pill pushed off the line keeps a thin tie back to it. */}
+            {placed.filter((c) => Math.abs(c.y + CHIP_H / 2 - c.anchorY) > CHIP_H / 2).map((c) => <line key={c.key} x1={X(c.off)} x2={X(c.off)} y1={c.anchorY} y2={c.y + CHIP_H / 2} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />)}
+            {placed.map((c) => {
+              const inflow = c.amount > 0
+              const active = dragKey === `${l.id}/${c.key}`
+              const movable = canDrag && !!c.move
+              return (
+                <g key={c.key} opacity={c.off <= 0 ? 0.6 : 1} style={{ cursor: movable ? 'ew-resize' : 'default' }} onPointerDown={movable ? (e) => { e.preventDefault(); onDragStart(l.id, c) } : undefined}>
+                  <rect x={c.x} y={c.y} width={c.width} height={CHIP_H} rx={10} fill={inflow ? 'var(--ok-soft)' : 'var(--surface-2)'} stroke={active ? 'var(--accent)' : inflow ? 'var(--ok-line)' : 'var(--line-strong)'} strokeWidth={active ? 2 : 1} />
+                  <text x={c.x + c.width / 2} y={c.y + CHIP_H / 2 + 1} fontSize={11} fontWeight={500} textAnchor="middle" dominantBaseline="middle" fill={inflow ? 'var(--ok)' : 'var(--ink)'} style={{ fontVariantNumeric: 'tabular-nums' }}>{c.text}</text>
+                </g>
+              )
+            })}
+          </g>
+        )
+      })}
+    </svg>
+  )
+}
+
+/** The whole time control: one thin full-width slider with faded month names under it. */
+function TimeSlider({ today, start, min, max, onChange }: { today: Date; start: number; min: number; max: number; onChange: (start: number) => void }) {
+  const cal = calendar(today)
+  const pct = (off: number) => (max > min ? ((off - min) / (max - min)) * 100 : 50)
+  const months: { off: number; label: string }[] = []
+  const first = cal.dateAt(min)
+  for (let d = new Date(first.getFullYear(), first.getMonth() + (first.getDate() === 1 ? 0 : 1), 1); cal.offsetOf(d) <= max; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    months.push({ off: cal.offsetOf(d), label: d.getMonth() === 0 ? `${MONTH_NAMES[0]} ${d.getFullYear()}` : MONTH_NAMES[d.getMonth()] })
+  }
+  const every = Math.max(1, Math.ceil(months.length / 14))
+  const todayOn = min <= 0 && max >= 0
+  return (
+    <div className="mb-4">
+      <input type="range" min={min} max={max} step={1} value={start} disabled={max <= min} onChange={(e) => onChange(Number(e.target.value))}
+        aria-label="Scroll the timeline" aria-valuetext={`${cal.label(start)} to ${cal.label(start + SPAN)}`} className="block h-1 w-full cursor-pointer appearance-none rounded-full bg-surface-3 accent-accent" />
+      <div className="relative mt-2 h-4 text-[11px] text-ink-2">
+        {months.filter((m, i) => i % every === 0 && (!todayOn || Math.abs(pct(m.off) - pct(0)) > 6)).map((m) => <span key={m.off} className="absolute -translate-x-1/2 whitespace-nowrap opacity-50" style={{ left: `${pct(m.off)}%` }}>{m.label}</span>)}
+        {todayOn && <button type="button" className="absolute -translate-x-1/2 whitespace-nowrap rounded bg-canvas px-1 font-medium text-accent-text" style={{ left: `${pct(0)}%` }} onClick={() => onChange(clamp(-7, min, max))}>Today</button>}
+      </div>
+    </div>
+  )
+}
+
+/** "What do you have right now?" for one scenario: type the balance, it becomes today's recorded balance. */
+function BalanceBox({ side, balance, today, readOnly }: { side: Side; balance: number; today: Date; readOnly: boolean }) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const { data } = side
+  const monthIdx = data.months.indexOf(monthLabel(today.getFullYear(), today.getMonth()))
+  const typed = monthIdx >= 0 ? data.bankBalances[String(monthIdx)] : undefined
+  const anchor = pickAnchor(data)
+  const anchorMonth = anchor ? parseMonthLabel(data.months[anchor.monthIdx]) : null
+  const source = typed
+    ? `You entered ${fmtMoney(typed.amount)} on ${MONTH_NAMES[today.getMonth()]} ${typed.day}`
+    : data.linkedBank
+      ? `From Books banking, as of ${data.linkedBank.asOf}`
+      : anchor && anchorMonth
+        ? `Carried forward from ${MONTH_NAMES[anchorMonth.month]} ${anchor.day}, ${anchorMonth.year}`
+        : 'No balance entered yet, so this starts from zero'
+  const commit = () => {
+    if (draft === null) return
+    const n = Math.round(Number(draft.replace(/[^0-9.-]/g, '')) * 100) / 100
+    setDraft(null)
+    if (!draft.trim() || !Number.isFinite(n) || n === Math.round(balance * 100) / 100) return
+    if (monthIdx < 0) { toast.error(`${data.name} has no month for today. Extend its months in Settings first.`); return }
+    side.setBalance(monthIdx, n, today.getDate())
+    toast.success(`${data.name} balance set to ${fmtMoney(n)} as of today`)
+  }
+  return (
+    <div>
+      <label className="text-[12px] text-ink-2">{data.name} accounts, today<br />
+        <input inputMode="decimal" disabled={readOnly} value={draft ?? String(Math.round(balance))} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setDraft(null) }}
+          className="mt-1 h-10 w-40 rounded-md border border-line-strong bg-surface px-3 text-right text-lg font-semibold tabular-nums text-ink focus:border-accent focus:outline-none disabled:bg-surface-2" />
+      </label>
+      <p className="mt-1 text-[11px] text-ink-3">{source}{typed && !readOnly && <button type="button" className="ml-2 underline hover:text-ink" onClick={() => { side.clearBalance(monthIdx); toast.success(`${data.name} balance cleared`) }}>Clear</button>}</p>
+    </div>
+  )
+}
+
 export default function CashFlowClient() {
-  const { data, computed, rates, asOfIndex, asOfPicked, showTable, showCharts, setBankBalance, clearBankBalance, readOnly } = useForecast()
-  const { viewMonths, viewNet, viewBalance, ratio, from, endingBalance, totalIncome, totalExpenses } = computed
-  const todayIdx = currentMonthIndex(data.months)
-  // Headline reports the balance as of today (to the day, same as the timeline)
-  // until the user picks a month, then that month's ending balance.
-  const todayBalance = useMemo(() => {
-    const events = buildEvents(data, rates)
-    const d = new Date()
-    return balanceAt(computeBase(events, pickAnchor(data)), events, new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59))
-  }, [data, rates])
-  const balanceIdx = asOfPicked ? asOfIndex : todayIdx
-  const asOfTo = Math.max(from, balanceIdx)
-  const lastBalance = asOfPicked ? endingBalance[balanceIdx] ?? 0 : todayBalance
-  const sumNet = totalIncome.slice(from, asOfTo + 1).reduce((a, b) => a + b, 0) - totalExpenses.slice(from, asOfTo + 1).reduce((a, b) => a + b, 0)
-  const asOfLabel = data.months[balanceIdx] ?? ''
-  const [view, setView] = useState<'timeline' | 'monthly'>('timeline')
-  const minBal = Math.min(...viewBalance), maxBal = Math.max(...viewBalance)
+  const { data, scenarios, rates, readOnly, setBankBalance, clearBankBalance, setFlowDay } = useForecast()
+  const today = useMemo(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate()) }, [])
+  const cal = useMemo(() => calendar(today), [today])
 
-  const [showRecord, setShowRecord] = useState(false)
-  const [recordMonth, setRecordMonth] = useState(todayIdx)
-  const [recordDay, setRecordDay] = useState(new Date().getDate())
-  const [recordAmount, setRecordAmount] = useState('')
-  const [pulling, setPulling] = useState(false)
-
-  // Books is the source of truth for cash: sum of bank-account GL balances as of the chosen day.
-  const pullFromBooks = async () => {
-    setPulling(true)
+  // The other half of the picture: the first scenario of the other kind. The
+  // open scenario saves through the shared store; this one is loaded and saved here.
+  const siblingId = scenarios.find((s) => s.kind !== data.kind)?.id ?? null
+  const [loaded, setLoaded] = useState<ForecastData | null>(null)
+  const [failed, setFailed] = useState(false)
+  const loadOther = useCallback(async () => {
+    if (!siblingId) return
     try {
-      const p = data.months[recordMonth]
-      const m = /^(\w+)'(\d+)$/.exec(p ?? '')
-      const monthNum = m ? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'].indexOf(m[1]) + 1 : 0
-      const asOf = m ? `20${m[2]}-${String(monthNum).padStart(2, '0')}-${String(recordDay).padStart(2, '0')}` : ''
-      const res = await fetch(`/api/forecasts/books/cash?asOf=${asOf}`, { cache: 'no-store' })
-      if (!res.ok) throw new Error((await res.json()).error || 'Could not read Books balances')
-      const { data: d } = await res.json()
-      setRecordAmount(String(d.total))
-      toast.success(`Books cash on hand ${fmtMoney(d.total)} across ${d.accounts.length} account${d.accounts.length === 1 ? '' : 's'}`)
-    } catch (e) { toast.error((e as Error).message) } finally { setPulling(false) }
+      const res = await fetch(`/api/forecasts/${siblingId}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error('load failed')
+      setLoaded((await res.json()) as ForecastData)
+      setFailed(false)
+    } catch { setFailed(true) }
+  }, [siblingId])
+  useEffect(() => { void loadOther() }, [loadOther])
+  const other = loaded && loaded.id === siblingId ? loaded : null
+
+  const sides = useMemo<Side[]>(() => {
+    const send = async (path: string, method: string, body?: unknown) => {
+      const res = await fetch(`/api/forecasts/${siblingId}/${path}`, { method, headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined, body: body !== undefined ? JSON.stringify(body) : undefined })
+      if (!res.ok) throw new Error(((await res.json().catch(() => null)) as { error?: string } | null)?.error || 'Save failed')
+    }
+    // Show the change at once, then save it; if the save fails, say so and reload what is really stored.
+    const save = (apply: (d: ForecastData) => ForecastData, request: () => Promise<void>) => {
+      setLoaded((p) => (p ? apply(p) : p))
+      request().catch(async (e: Error) => { toast.error(e.message); await loadOther() })
+    }
+    const own: Side = {
+      data,
+      setBalance: setBankBalance,
+      clearBalance: clearBankBalance,
+      moveDay: (m, day) => setFlowDay(m.section, m.row, m.monthIdx, day, 'month'),
+    }
+    const list = [own]
+    if (other) {
+      list.push({
+        data: other,
+        setBalance: (monthIdx, amount, day) => save((d) => ({ ...d, bankBalances: { ...d.bankBalances, [String(monthIdx)]: { amount, day } } }), () => send('bank-balances', 'PUT', { monthIndex: monthIdx, amount, day })),
+        clearBalance: (monthIdx) => save((d) => { const bankBalances = { ...d.bankBalances }; delete bankBalances[String(monthIdx)]; return { ...d, bankBalances } }, () => send(`bank-balances?monthIndex=${monthIdx}`, 'DELETE')),
+        moveDay: (m, day) => {
+          const rowId = other.ids.rows[m.section]?.[m.row]
+          if (!rowId) return
+          save((d) => ({ ...d, flowDays: withFlowDay(d.flowDays, m.section, m.row, m.monthIdx, day, 'month') }), () => send('flow-days', 'PUT', { rowId, monthIndex: m.monthIdx, day, scope: 'month' }))
+        },
+      })
+    }
+    return list.sort((a, b) => (a.data.kind === 'business' ? 0 : 1) - (b.data.kind === 'business' ? 0 : 1))
+  }, [data, other, siblingId, loadOther, setBankBalance, clearBankBalance, setFlowDay])
+
+  // The slider covers every month any scenario on the page has.
+  const [min, max] = useMemo(() => {
+    let lo = 0, hi = 0
+    for (const s of sides) {
+      const first = parseMonthLabel(s.data.months[0]), last = parseMonthLabel(s.data.months[s.data.months.length - 1])
+      if (first) lo = Math.min(lo, cal.offsetOf(new Date(first.year, first.month, 1)))
+      if (last) hi = Math.max(hi, cal.offsetOf(new Date(last.year, last.month, daysInMonth(last))))
+    }
+    return [lo, Math.max(lo, hi - SPAN)]
+  }, [sides, cal])
+  const [wanted, setStart] = useState(-7)
+  const start = clamp(wanted, min, max)
+  const [drag, setDrag] = useState<Drag | null>(null)
+
+  const lanes = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, start, SPAN, drag)), [sides, rates, today, start, drag])
+  // The headline never depends on where the timeline is scrolled: always the next 30 days from today.
+  const ahead = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, 0, 30, null)), [sides, rates, today])
+  const tight = ahead.reduce((a, b) => (b.low.bal < a.low.bal ? b : a))
+
+  const dragTo = (off: number) => {
+    if (!drag) return
+    const side = sides.find((s) => s.data.id === drag.side)
+    const month = side ? parseMonthLabel(side.data.months[drag.monthIdx]) : null
+    if (!month) return
+    // A line belongs to its month, so a pill stops at that month's first and last day.
+    const d = cal.dateAt(off)
+    const diff = d.getFullYear() * 12 + d.getMonth() - (month.year * 12 + month.month)
+    const day = diff < 0 ? 1 : diff > 0 ? daysInMonth(month) : d.getDate()
+    if (day !== drag.day) setDrag({ ...drag, day })
   }
-
-  const snapshots = Object.entries(data.bankBalances).map(([idx, s]) => ({ idx: Number(idx), ...s, label: data.months[Number(idx)] })).filter((s) => s.label).sort((a, b) => a.idx - b.idx)
-
-  const handleRecord = () => {
-    const val = parseFloat(recordAmount)
-    if (!Number.isFinite(val)) return
-    const day = Math.min(Math.max(1, recordDay), daysInMonth(data.months[recordMonth]))
-    setBankBalance(recordMonth, val, day)
-    toast.success(`Balance recorded: ${fmtMoney(val)} at ${data.months[recordMonth]} ${day}`)
-    setShowRecord(false); setRecordAmount('')
+  const dragEnd = () => {
+    if (!drag) return
+    if (drag.day !== drag.from) sides.find((s) => s.data.id === drag.side)?.moveDay(drag, drag.day)
+    setDrag(null)
   }
-
-  const tab = (v: typeof view) => `rounded-md px-3 py-1.5 text-[13px] ${view === v ? 'bg-accent text-white' : 'text-ink-2 hover:bg-surface-2'}`
-  const input = 'h-9 rounded-md border border-line-strong px-2 text-sm focus:border-accent focus:outline-none'
 
   return (
     <div>
-      <Hero asOfToday label={`Balance as of ${asOfPicked ? asOfLabel : 'today'}`} value={fmtMoney(lastBalance)} negative={lastBalance < 0} badge={`${sumNet >= 0 ? '▲' : '▼'} ${fmtMoney(sumNet)} net`} badgeTone={sumNet >= 0 ? 'green' : 'red'}
-        sub={<>{asOfPicked ? `Projected to end of ${asOfLabel} · ` : ''}Peak {fmtMoney(maxBal)} ({viewMonths[viewBalance.indexOf(maxBal)]}) · Low {fmtMoney(minBal)} ({viewMonths[viewBalance.indexOf(minBal)]})</>} />
+      <Hero asOf={false} label="Tightest point in the next 30 days" value={fmtMoney(tight.low.bal)} negative={tight.low.bal < 0}
+        badge={`${tight.name}, ${cal.label(tight.low.off)}`} badgeTone={tight.low.bal < 0 ? 'red' : 'muted'}
+        sub="From the balances you have today, through every line that moves money" />
 
-      {showCharts && <Card className="mb-6" title="Expected balance"><CashFlowChart /></Card>}
-
-      <div className={`mb-4 inline-flex rounded-md border border-line bg-surface p-0.5 ${showTable ? '' : 'hidden'}`}>
-        <button type="button" className={tab('timeline')} onClick={() => setView('timeline')}>Timeline</button>
-        <button type="button" className={tab('monthly')} onClick={() => setView('monthly')}>Monthly</button>
-      </div>
-
-      {showTable && view === 'timeline' && <div className="mb-6"><CashFlowTimeline /></div>}
-
-      <Card className="mb-6" title="Cash on hand" action={!readOnly && (
-        <button type="button" onClick={() => { setShowRecord(!showRecord); setRecordMonth(todayIdx); setRecordDay(new Date().getDate()) }} className="rounded-md border border-line-strong px-3 py-1.5 text-sm text-ink hover:bg-surface-2">{showRecord ? 'Cancel' : 'Record balance'}</button>
-      )}>
-        {showRecord && (
-          <div className="mb-3 flex flex-wrap items-end gap-2">
-            <label className="text-[12px] text-ink-2">Month<br /><select value={recordMonth} onChange={(e) => setRecordMonth(Number(e.target.value))} className={input}>{data.months.map((m, i) => <option key={i} value={i}>{m}</option>)}</select></label>
-            <label className="text-[12px] text-ink-2">Day<br /><select value={recordDay} onChange={(e) => setRecordDay(Number(e.target.value))} className={input}>{Array.from({ length: daysInMonth(data.months[recordMonth]) }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d}</option>)}</select></label>
-            <label className="text-[12px] text-ink-2">Balance<br /><input type="number" step="any" autoFocus value={recordAmount} onChange={(e) => setRecordAmount(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') handleRecord(); if (e.key === 'Escape') setShowRecord(false) }} placeholder="e.g. 25000" className={`${input} w-40`} /></label>
-            <button type="button" onClick={() => void pullFromBooks()} disabled={pulling} className="h-9 rounded-md border border-line-strong px-3 text-sm text-ink hover:bg-surface-2 disabled:opacity-50">{pulling ? 'Reading…' : 'Use Books balance'}</button>
-            <button type="button" onClick={handleRecord} className="h-9 rounded-md bg-accent-hover px-4 text-sm font-medium text-white hover:bg-accent-hover">Save</button>
-          </div>
-        )}
-        {data.linkedBank && (
-          <div className="mb-2 flex items-center gap-3 rounded-md bg-accent-soft/60 px-3 py-2 text-sm">
-            <span className="h-2 w-2 rounded-full bg-accent" />
-            <span className="text-ink">Anchored to Books banking as of {data.linkedBank.asOf}</span>
-            <span className="ml-auto font-medium tabular-nums text-ink">{fmtMoney(data.linkedBank.amount)}</span>
-          </div>
-        )}
-        {snapshots.length > 0 && (
-          <ul className="mb-2 divide-y divide-line">
-            {snapshots.map((s) => (
-              <li key={s.idx} className="flex items-center gap-3 py-1.5 text-sm">
-                <span className="h-2 w-2 rounded-full bg-accent" />
-                <span className="text-ink-2">{s.label} · {s.day}</span>
-                <span className="ml-auto font-medium tabular-nums text-ink">{fmtMoney(s.amount)}</span>
-                {!readOnly && <button type="button" className={iconBtnDanger} title="Remove" onClick={() => { clearBankBalance(s.idx); toast.success(`Removed snapshot at ${s.label}`) }}><TrashIcon /></button>}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-[12px] text-ink-2">{data.linkedBank || data.booksLinked ? 'This scenario anchors to your Books bank balances automatically. Record a balance only to override a specific month.' : 'Record your total cash across all accounts to anchor the projection. Future months recalculate from that point.'}</p>
+      <Card className="mb-4" title="What do you have right now?">
+        <div className="flex flex-wrap items-start gap-6">
+          {sides.map((s, i) => <BalanceBox key={s.data.id} side={s} balance={ahead[i].today} today={today} readOnly={readOnly} />)}
+          <p className="max-w-sm pt-5 text-[12px] text-ink-2">Type what your bank shows and press Enter. The timeline runs forward and backward from these numbers, so it does not matter if the bank feed is out of date.</p>
+        </div>
+        {siblingId && !other && <p className="mt-3 text-[12px] text-ink-2">{failed ? <>The other scenario could not be loaded. <button type="button" className="underline hover:text-ink" onClick={() => void loadOther()}>Try again</button></> : 'Loading the other scenario…'}</p>}
       </Card>
 
-      {showCharts && (view === 'monthly' || !showTable) && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card title="Income / expense ratio"><AreaChart data={viewMonths.map((m, i) => ({ month: m, Ratio: Math.round(ratio[i] * 100) / 100, 'Break even': 1 }))} areas={[{ dataKey: 'Ratio', color: CHART_COLORS[1] }, { dataKey: 'Break even', color: CHART_COLORS[4] }]} height={240} yFormatter={(v) => `${v.toFixed(1)}x`} valueFormatter={(v) => `${v.toFixed(2)}x`} /></Card>
-          <Card title="Monthly surplus / deficit"><BarChart data={viewMonths.map((m, i) => ({ month: m, Amount: viewNet[i] }))} bars={[{ dataKey: 'Amount', name: 'Surplus / deficit', color: CHART_COLORS[1] }]} colorByValue height={240} /></Card>
+      <MetricGrid metrics={ahead.flatMap((l) => [
+        { label: `${l.name} low`, value: fmtMoney(l.low.bal), sub: cal.label(l.low.off), neg: l.low.bal < 0 },
+        { label: `${l.name} in 30 days`, value: fmtMoney(l.end), sub: cal.label(30), neg: l.end < 0 },
+      ])} />
+
+      <Card className="mb-4" title={`${cal.label(start) === 'today' ? 'Today' : cal.label(start)} to ${cal.label(start + SPAN)}`}>
+        <TimeSlider today={today} start={start} min={min} max={max} onChange={setStart} />
+        <div className="overflow-x-auto">
+          <Timeline lanes={lanes} today={today} start={start} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} canDrag={!readOnly}
+            onDragStart={(laneId, chip) => chip.move && setDrag({ ...chip.move, side: laneId, key: chip.key, from: cal.dateAt(chip.off).getDate(), day: cal.dateAt(chip.off).getDate() })}
+            onDragTo={dragTo} onDragEnd={dragEnd} />
         </div>
-      )}
+        <p className="mt-2 text-[12px] text-ink-2">Lines and amounts come from the Income and Expenses pages. Drag a pill left or right to change the day it lands that month. The shaded part is before today.</p>
+      </Card>
     </div>
   )
 }
