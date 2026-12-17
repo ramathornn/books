@@ -111,7 +111,7 @@ export default function CashFlowClient() {
             ))}
           </ul>
         )}
-        <p className="text-[12px] text-ink-2">{data.booksLinked ? 'This scenario anchors to your Books bank balances automatically. Record a balance only to override a specific month.' : 'Record your total cash across all accounts to anchor the projection. Future months recalculate from that point.'}</p>
+        <p className="text-[12px] text-ink-2">{data.linkedBank || data.booksLinked ? 'This scenario anchors to your Books bank balances automatically. Record a balance only to override a specific month.' : 'Record your total cash across all accounts to anchor the projection. Future months recalculate from that point.'}</p>
       </Card>
 
       {showCharts && (view === 'monthly' || !showTable) && (

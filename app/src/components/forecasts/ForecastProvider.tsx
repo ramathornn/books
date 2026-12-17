@@ -70,6 +70,10 @@ interface ForecastStore {
   importBooksRevenue: (rowName?: string) => Promise<boolean>
   isLinked: (section: Section, key: string) => boolean
   setBooksLinked: (on: boolean) => void
+  /** Copy every Books-derived number into editable rows and turn the link off. */
+  detachFromBooks: () => Promise<boolean>
+  /** Overwrite one month with what Books has for it (rows Books knows about only). */
+  pullBooksMonth: (monthIndex: number) => Promise<number | null>
   setSalaryMethod: (method: 'dividend' | 'salary') => void
   setSetAsideMethod: (method: 'cumulative' | 'flat') => void
   setOwnerPayAccounts: (glAccountIds: string[]) => void
@@ -664,6 +668,30 @@ export function ForecastProvider({ initialData, scenarios, initialRates, readOnl
     ).then((ok) => { if (ok) router.refresh() })
   }, [base, mutate, router])
 
+  // Both of these rewrite many rows on the server, so there is no optimistic
+  // local step: run, then reload the workbook.
+  const detachFromBooks = useCallback(async (): Promise<boolean> => {
+    if (readOnly) { toast.error('Read-only access: changes are disabled.'); return false }
+    setSaving(true)
+    try {
+      await api(`${base}/detach`, 'POST')
+      await refresh()
+      router.refresh()
+      return true
+    } catch (e) { toast.error((e as Error).message || 'Could not detach from Books'); return false } finally { if (pending.current === 0) setSaving(false) }
+  }, [base, readOnly, refresh, router])
+
+  const pullBooksMonth = useCallback(async (monthIndex: number): Promise<number | null> => {
+    if (readOnly) { toast.error('Read-only access: changes are disabled.'); return null }
+    setSaving(true)
+    try {
+      const res = await api(`${base}/pull-month`, 'POST', { monthIndex })
+      const rows = ((await res.json()) as { rows: number }).rows
+      await refresh()
+      return rows
+    } catch (e) { toast.error((e as Error).message || 'Could not pull from Books'); return null } finally { if (pending.current === 0) setSaving(false) }
+  }, [base, readOnly, refresh])
+
   const setSalaryMethod = useCallback((method: 'dividend' | 'salary') => {
     void mutate(
       (prev) => ({ ...prev, salaryMethod: method }),
@@ -784,8 +812,8 @@ export function ForecastProvider({ initialData, scenarios, initialRates, readOnl
     setBankBalance, clearBankBalance, setFlowDay, setRowFlowDay, clearFlowDay,
     addAsset, updateAsset, renameAsset, removeAsset,
     renameScenario, setRateOverride, extendMonths, copyLastColumn, importBooksRevenue,
-    isLinked, setBooksLinked, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts,
-  }), [isLinked, setBooksLinked, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts, scopedData, updateCellIn, effectiveAsOf, asOfIndex, setAsOfIndex, viewMode, setViewMode, data, scenarios, rates, computed, readOnly, saving, switchScenario, refresh, updateCell, updateCells, setViewRange, addRevenueItem, addExpenseCategory, addExpenseItem, addReceivable, removeRow, renameRow, reorderRow, toggleRowVisibility, setIncomeCurrency, updateDebtSettings, setBankBalance, clearBankBalance, setFlowDay, setRowFlowDay, clearFlowDay, addAsset, updateAsset, renameAsset, removeAsset, renameScenario, setRateOverride, extendMonths, copyLastColumn, importBooksRevenue])
+    isLinked, setBooksLinked, detachFromBooks, pullBooksMonth, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts,
+  }), [isLinked, setBooksLinked, detachFromBooks, pullBooksMonth, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts, scopedData, updateCellIn, effectiveAsOf, asOfIndex, setAsOfIndex, viewMode, setViewMode, data, scenarios, rates, computed, readOnly, saving, switchScenario, refresh, updateCell, updateCells, setViewRange, addRevenueItem, addExpenseCategory, addExpenseItem, addReceivable, removeRow, renameRow, reorderRow, toggleRowVisibility, setIncomeCurrency, updateDebtSettings, setBankBalance, clearBankBalance, setFlowDay, setRowFlowDay, clearFlowDay, addAsset, updateAsset, renameAsset, removeAsset, renameScenario, setRateOverride, extendMonths, copyLastColumn, importBooksRevenue])
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

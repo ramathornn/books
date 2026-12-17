@@ -6,12 +6,13 @@ import { Card } from '@/components/forecasts/ui'
 import { resolveValue } from '@/lib/forecasts/formula'
 import { convertToCAD } from '@/lib/forecasts/currency'
 import { toast } from '@/lib/toast'
+import { currentMonthIndex } from '@/lib/forecasts/months'
 
 // Scenario-level settings: name, FX overrides, workbook length, and exports.
 // AI advisor, data-path, and API-key settings from WealthPilot are intentionally
 // absent: Books owns storage and auth.
 export default function SettingsClient() {
-  const { data, rates, renameScenario, setRateOverride, extendMonths, setBooksLinked, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts, readOnly } = useForecast()
+  const { data, rates, renameScenario, setRateOverride, extendMonths, setBooksLinked, detachFromBooks, pullBooksMonth, setSalaryMethod, setSetAsideMethod, setOwnerPayAccounts, readOnly } = useForecast()
   const [glAccounts, setGlAccounts] = useState<{ id: string; accountNumber: string; accountName: string; accountClass: string }[]>([])
   const [ownerPay, setOwnerPay] = useState<string[]>(data.ownerPayGlAccountIds)
   const [glFilter, setGlFilter] = useState('')
@@ -21,6 +22,24 @@ export default function SettingsClient() {
     return () => { cancelled = true }
   }, [])
   const [name, setName] = useState(data.name)
+  const hasBooksRows = data.booksLinked || data.ownerPayGlAccountIds.length > 0
+  const [busy, setBusy] = useState(false)
+  const [pullIdx, setPullIdx] = useState(() => Math.max(0, Math.min(data.months.length - 1, currentMonthIndex(data.months))))
+  const detach = async () => {
+    if (!window.confirm('Detach this scenario from Books?\n\nEvery number Books is supplying right now is copied into ordinary rows you can edit, and Books stops updating them. You can link again later.')) return
+    setBusy(true)
+    const ok = await detachFromBooks()
+    setBusy(false)
+    if (ok) { setOwnerPay([]); toast.success('Detached from Books. Every cell is yours to edit.') }
+  }
+  const pull = async () => {
+    const label = data.months[pullIdx]
+    if (!window.confirm(`Overwrite ${label} with what Books has for it?\n\nRows Books knows about (clients, bills, recurring items, spend categories) get its number for ${label}. Rows you created yourself, and every other month, are left alone.`)) return
+    setBusy(true)
+    const rows = await pullBooksMonth(pullIdx)
+    setBusy(false)
+    if (rows !== null) toast.success(`${label} updated from Books (${rows} row${rows === 1 ? '' : 's'})`)
+  }
   const [usd, setUsd] = useState(data.rateOverrides.USD ? String(data.rateOverrides.USD) : '')
   const [eur, setEur] = useState(data.rateOverrides.EUR ? String(data.rateOverrides.EUR) : '')
   const [months, setMonths] = useState(String(data.months.length))
@@ -65,10 +84,31 @@ export default function SettingsClient() {
       </Card>
 
       <Card title="Books link">
-        <label className="flex cursor-pointer items-start gap-3 text-sm">
-          <input type="checkbox" className="mt-0.5" checked={data.booksLinked} disabled={readOnly} onChange={(e) => { setBooksLinked(e.target.checked); toast.success(e.target.checked ? 'Linked to Books' : 'Unlinked from Books') }} />
-          <span><span className="font-medium text-ink">Derive income and expenses from Books</span><br /><span className="text-[12px] text-ink-2">Active clients, open invoices, drafts, recurring templates, bills and categorized spend become read-only rows, and cash on hand anchors to your bank balances. Manual rows stay editable alongside them.</span></span>
-        </label>
+        {hasBooksRows ? (
+          <div>
+            <p className="text-sm font-medium text-ink">Books is supplying rows in this scenario</p>
+            <p className="mt-1 text-[12px] text-ink-2">Rows tagged Books are rebuilt from invoices, bills, recurring items and categorized spend every time the page loads, and past, current and scheduled months are locked. Detach to keep the numbers you see today as ordinary rows where every month is yours to edit. Books stops updating them; you pull a month in when you want it.{data.ownerPayGlAccountIds.length > 0 ? ' The owner pay accounts below are cleared too, and the From Business row keeps its current numbers.' : ''}</p>
+            <button type="button" className={`${btn} mt-3`} disabled={readOnly || busy} onClick={detach}>{busy ? 'Detaching…' : 'Detach and keep the numbers'}</button>
+          </div>
+        ) : (
+          <div>
+            <p className="text-sm font-medium text-ink">This scenario is yours to edit</p>
+            <p className="mt-1 text-[12px] text-ink-2">Books does not change any row here on its own.{data.kind === 'business' ? ' Cash on hand still follows your Books bank balances.' : ''}</p>
+          </div>
+        )}
+        {data.kind === 'business' && !data.booksLinked && (
+          <div className="mt-4 border-t border-line pt-4">
+            <p className="text-sm font-medium text-ink">Pull a month from Books</p>
+            <p className="mb-2 text-[12px] text-ink-2">Replaces one month with what Books has for it: payments collected and invoices expected, bills, recurring items and categorized spend. Only rows Books knows about change.</p>
+            <div className="flex items-end gap-2">
+              <select value={pullIdx} disabled={readOnly || busy} onChange={(e) => setPullIdx(parseInt(e.target.value, 10))} className={`${input} w-40`}>
+                {data.months.map((m, i) => <option key={m} value={i}>{m}</option>)}
+              </select>
+              <button type="button" className={btn} disabled={readOnly || busy} onClick={pull}>{busy ? 'Working…' : 'Pull from Books'}</button>
+            </div>
+            <button type="button" className="mt-3 text-[12px] text-ink-2 underline hover:text-ink disabled:opacity-50" disabled={readOnly || busy} onClick={() => { if (window.confirm('Link rows to Books again?\n\nBooks will own past, current and scheduled months on its rows again, overriding what you typed there.')) { setBooksLinked(true); toast.success('Linked to Books') } }}>Link rows to Books again</button>
+          </div>
+        )}
         <div className="mt-4">
           <p className="text-sm font-medium text-ink">Owner pay accounts (&quot;From Business&quot; income row)</p>
           <p className="mb-2 text-[12px] text-ink-2">Pick the GL accounts where the business pays you: salary, dividends declared, shareholder loan draws. Posted activity in those accounts becomes a linked income row here, projected forward at the trailing 3-month average.</p>

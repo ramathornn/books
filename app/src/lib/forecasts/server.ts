@@ -213,13 +213,16 @@ export async function loadScenario(id: string, withExternal = true): Promise<For
       for (const r of exp.rows.filter((x) => x.category === c)) attach('expenses', r.name, r.cells, r.linked, exp.events)
     }
     bookEvents.push(...exp.events)
-    if (todayIdx >= 0 && todayIdx < n && !bankBalances[String(todayIdx)]) {
-      try {
-        const asOf = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999))
-        const cash = await booksCashAsOf(asOf)
-        linkedBank = { monthIndex: todayIdx, day: now.getDate(), amount: cash.total, asOf: asOf.toISOString().slice(0, 10) }
-      } catch { /* leave unanchored */ }
-    }
+  }
+  // Cash on hand follows Books banking for every business scenario, linked or
+  // not: detaching the rows makes the forecast editable, but today's balance is
+  // a fact, not a forecast. A manual snapshot for the month still wins.
+  if ((s.booksLinked || s.kind === 'business') && todayIdx >= 0 && todayIdx < n && !bankBalances[String(todayIdx)]) {
+    try {
+      const asOf = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999))
+      const cash = await booksCashAsOf(asOf)
+      linkedBank = { monthIndex: todayIdx, day: now.getDate(), amount: cash.total, asOf: asOf.toISOString().slice(0, 10) }
+    } catch { /* leave unanchored */ }
   }
   if (s.ownerPayGlAccountIds.length) {
     const own = await buildOwnerPay(s.ownerPayGlAccountIds, months, now)
