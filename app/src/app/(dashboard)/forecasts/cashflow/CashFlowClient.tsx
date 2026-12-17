@@ -5,7 +5,7 @@
 // personal share one set of dates, and every income or expense line is a pill
 // on the day it moves money. Lines and amounts come from the Income and
 // Expenses pages; this page only places them in time.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useForecast } from '@/components/forecasts/ForecastProvider'
 import { Card, Hero, MetricGrid } from '@/components/forecasts/ui'
 import { fmtMoney } from '@/lib/forecasts/computed'
@@ -45,7 +45,7 @@ function calendar(today: Date) {
 }
 
 /** End-of-day balances across a window, from the scenario's own lines and its latest recorded balance. */
-function buildLane(data: ForecastData, rates: Rates, today: Date, start: number, span: number, drag: Drag | null): Lane {
+function buildLane(data: ForecastData, rates: Rates, today: Date, start: number, span: number, drag: Drag | null, margin = 0): Lane {
   const cal = calendar(today)
   // While a pill is being dragged, show the result of dropping it where it is.
   const d = drag && drag.side === data.id ? { ...data, flowDays: withFlowDay(data.flowDays, drag.section, drag.row, drag.monthIdx, drag.day, 'month') } : data
@@ -55,9 +55,11 @@ function buildLane(data: ForecastData, rates: Rates, today: Date, start: number,
   const points: number[] = []
   for (let off = start; off <= end; off++) points.push(balanceAt(base, events, cal.endOf(off)))
   // The low that matters is the one still ahead; in a window that is all past, the low of that window.
-  const from = end < 0 ? start : Math.max(start, 0)
+  // `margin` days at each end are spare, kept off screen for pulling into view, so the low is not looked for there.
+  const seenFrom = start + margin, seenTo = end - margin
+  const from = seenTo < 0 ? seenFrom : Math.max(seenFrom, 0)
   let low = { off: from, bal: points[from - start] }
-  for (let off = from; off <= end; off++) if (points[off - start] < low.bal) low = { off, bal: points[off - start] }
+  for (let off = from; off <= seenTo; off++) if (points[off - start] < low.bal) low = { off, bal: points[off - start] }
 
   const first = cal.dateAt(start).getTime(), last = cal.endOf(end).getTime()
   const chips: Chip[] = []
@@ -94,7 +96,7 @@ function placeOnLine(chips: Chip[], X: (off: number) => number, lineY: (c: Chip)
   const free = (x: number, y: number, w: number) => !taken.some((t) => x < t.x + t.w + 4 && x + w + 4 > t.x && y < t.y + t.h + CHIP_GAP && y + CHIP_H + CHIP_GAP > t.y)
   const out: Placed[] = []
   for (const c of chips) {
-    const x = clamp(X(c.off) - c.width / 2, L + 2, W - c.width - 4)
+    const x = X(c.off) - c.width / 2
     const want = lineY(c) - CHIP_H / 2
     let y = clamp(want, top, top + PLOT_H - CHIP_H)
     for (let k = 0; k < 24; k++) {
@@ -111,101 +113,121 @@ function placeOnLine(chips: Chip[], X: (off: number) => number, lineY: (c: Chip)
 
 const LINE: Record<ForecastData['kind'], string> = { business: 'var(--accent)', personal: 'var(--ok-solid)' }
 
-function Timeline({ lanes, today, start, span, dragKey, canDrag, onDragStart, onDragTo, onDragEnd }: {
-  lanes: Lane[]; today: Date; start: number; span: number; dragKey: string | null; canDrag: boolean
+function Timeline({ lanes, today, view, span, dragKey, canDrag, onDragStart, onDragTo, onDragEnd, onPan }: {
+  lanes: Lane[]; today: Date; view: number; span: number; dragKey: string | null; canDrag: boolean
   onDragStart: (laneId: string, chip: Chip) => void; onDragTo: (off: number) => void; onDragEnd: () => void
+  /** The chart was pulled: `view` is the new left edge in days from today; `settle` is true once it is let go. */
+  onPan: (view: number, settle: boolean) => void
 }) {
   const cal = calendar(today)
-  const end = start + span
-  const X = (off: number) => L + ((off - start) / span) * PLOT_W
+  const clip = useId()
+  const grip = useRef<{ x: number; view: number; daysPerPx: number } | null>(null)
+  const [held, setHeld] = useState(false)
+  const X = (off: number) => L + ((off - view) / span) * PLOT_W
   const tops: number[] = []
   let height = 22
   for (let i = 0; i < lanes.length; i++) { tops.push(height + 26); height += PLOT_H + 70 }
-  const offs = Array.from({ length: span + 1 }, (_, i) => start + i)
-  const todayIn = start <= 0 && end >= 0
+  // Lanes carry a day or two beyond each edge so there is something to pull into view.
+  const first = lanes[0]?.start ?? Math.floor(view)
+  const offs = Array.from({ length: lanes[0]?.points.length ?? 0 }, (_, i) => first + i)
+  const even = (o: number) => ((o % 2) + 2) % 2 === 0
+  const todayIn = offs.includes(0)
+
+  const down = (e: React.PointerEvent<SVGSVGElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId)
+    grip.current = { x: e.clientX, view, daysPerPx: span / ((PLOT_W / W) * e.currentTarget.getBoundingClientRect().width) }
+    setHeld(true)
+  }
   const move = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragKey) return
-    const r = e.currentTarget.getBoundingClientRect()
-    const px = ((e.clientX - r.left) * W) / r.width
-    onDragTo(clamp(Math.round(start + ((px - L) / PLOT_W) * span), start, end))
+    if (dragKey) {
+      const r = e.currentTarget.getBoundingClientRect()
+      const px = ((e.clientX - r.left) * W) / r.width
+      onDragTo(Math.round(view + ((px - L) / PLOT_W) * span))
+      return
+    }
+    const g = grip.current
+    if (g) onPan(g.view - (e.clientX - g.x) * g.daysPerPx, false)
+  }
+  const up = () => {
+    if (dragKey) onDragEnd()
+    if (grip.current) { grip.current = null; setHeld(false); onPan(view, true) }
+  }
+  const keys = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 7 : 1
+    if (e.key === 'ArrowLeft') onPan(Math.round(view) - step, true)
+    if (e.key === 'ArrowRight') onPan(Math.round(view) + step, true)
   }
   return (
-    <svg viewBox={`0 0 ${W} ${height}`} className="block w-full min-w-[860px] select-none" style={{ touchAction: 'none' }} role="img" aria-label={`Day-by-day balance from ${cal.label(start)} to ${cal.label(end)}`} onPointerMove={move} onPointerUp={onDragEnd} onPointerLeave={onDragEnd}>
-      {offs.filter((o) => cal.dateAt(o).getDate() === 1).map((o) => <text key={o} x={X(o) + 4} y={12} fontSize={11} fontWeight={600} fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getFullYear()}</text>)}
-      {todayIn && <text x={X(0)} y={12} fontSize={11} fontWeight={600} textAnchor="middle" fill="var(--accent-text)">Today</text>}
+    <svg viewBox={`0 0 ${W} ${height}`} tabIndex={0} className="block w-full min-w-[860px] select-none rounded-md outline-none focus-visible:ring-2 focus-visible:ring-accent" style={{ touchAction: 'none', cursor: dragKey ? 'ew-resize' : held ? 'grabbing' : 'grab' }}
+      role="img" aria-label={`Day-by-day balance from ${cal.label(Math.round(view))} to ${cal.label(Math.round(view) + span)}. Drag or use the arrow keys to move through time.`}
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => { if (dragKey) onDragEnd() }} onKeyDown={keys}>
+      <defs>
+        <clipPath id={clip}><rect x={L} y={0} width={PLOT_W} height={height} /></clipPath>
+        <linearGradient id={`${clip}-l`}><stop offset="0" style={{ stopColor: 'var(--surface)', stopOpacity: 1 }} /><stop offset="1" style={{ stopColor: 'var(--surface)', stopOpacity: 0 }} /></linearGradient>
+        <linearGradient id={`${clip}-r`}><stop offset="0" style={{ stopColor: 'var(--surface)', stopOpacity: 0 }} /><stop offset="1" style={{ stopColor: 'var(--surface)', stopOpacity: 1 }} /></linearGradient>
+      </defs>
+      <g clipPath={`url(#${clip})`}>
+        {offs.filter((o) => cal.dateAt(o).getDate() === 1).map((o) => <text key={o} x={X(o) + 4} y={12} fontSize={11} fontWeight={600} fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getFullYear()}</text>)}
+        {todayIn && <text x={X(0)} y={12} fontSize={11} fontWeight={600} textAnchor="middle" fill="var(--accent-text)">Today</text>}
+      </g>
       {lanes.map((l, i) => {
         const top = tops[i]
         const ticks = axis(Math.min(...l.points), Math.max(...l.points))
         const lo = ticks[0], hi = ticks[ticks.length - 1]
         const Y = (b: number) => top + PLOT_PAD + (1 - (b - lo) / (hi - lo || 1)) * (PLOT_H - PLOT_PAD * 2)
-        const at = (off: number) => l.points[clamp(off - start, 0, l.points.length - 1)]
-        const lowLabel = { x: Math.min(X(l.low.off) + 8, W - R - 130), y: Y(l.low.bal) + 6, w: 136, h: 16 }
+        const lastOff = l.start + l.points.length - 1
+        const at = (off: number) => l.points[clamp(off - l.start, 0, l.points.length - 1)]
+        const lowLabel = { x: X(l.low.off) + 8, y: Y(l.low.bal) + 6, w: 136, h: 16 }
         const placed = placeOnLine(l.chips, X, (c) => Y(at(c.off)), top, [lowLabel])
         // The account balance, one point per day.
-        const d = l.points.map((b, k) => `${k ? 'L' : 'M'}${X(start + k)},${Y(b)}`).join(' ')
+        const d = l.points.map((b, k) => `${k ? 'L' : 'M'}${X(l.start + k)},${Y(b)}`).join(' ')
         const negative = l.low.bal < 0
+        const edge = at(Math.round(view) + span)
         return (
           <g key={l.id}>
-            {start < 0 && <rect x={X(start)} y={top} width={X(Math.min(0, end)) - X(start)} height={PLOT_H} fill="var(--surface-2)" opacity={0.6} />}
-            {offs.map((o) => {
-              const firstOfMonth = cal.dateAt(o).getDate() === 1
-              if (!firstOfMonth && (o - start) % 2 !== 0) return null
-              return <line key={o} x1={X(o)} x2={X(o)} y1={top} y2={top + PLOT_H} stroke={firstOfMonth ? 'var(--line-strong)' : 'var(--line)'} strokeWidth={1} />
-            })}
-            {offs.filter((o) => (o - start) % 2 === 0).map((o) => <text key={o} x={X(o)} y={top + PLOT_H + 14} fontSize={11} textAnchor="middle" fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getDate()}</text>)}
             {ticks.map((t) => (
               <g key={t}>
-                <line x1={X(start)} x2={X(end)} y1={Y(t)} y2={Y(t)} stroke={t === 0 && lo < 0 ? 'var(--danger-solid)' : 'var(--line)'} strokeWidth={1} strokeDasharray={t === 0 && lo < 0 ? '4 3' : undefined} />
+                <line x1={L} x2={L + PLOT_W} y1={Y(t)} y2={Y(t)} stroke={t === 0 && lo < 0 ? 'var(--danger-solid)' : 'var(--line)'} strokeWidth={1} strokeDasharray={t === 0 && lo < 0 ? '4 3' : undefined} />
                 <text x={L - 8} y={Y(t) + 4} fontSize={11} textAnchor="end" fill="var(--ink-2)" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(t)}</text>
               </g>
             ))}
-            {todayIn && <line x1={X(0)} x2={X(0)} y1={top} y2={top + PLOT_H} stroke="var(--accent)" strokeWidth={1.5} />}
             <text x={L} y={top - 10} fontSize={13} fontWeight={600} fill="var(--ink)">{l.name}<tspan dx={10} fontSize={12} fontWeight={400} fill="var(--ink-2)">{fmtMoney(l.today)} today</tspan></text>
-            <path d={`${d} L${X(end)},${top + PLOT_H} L${X(start)},${top + PLOT_H} Z`} fill={LINE[l.kind]} opacity={0.07} />
-            <path d={d} fill="none" stroke={LINE[l.kind]} strokeWidth={2.5} strokeLinejoin="round" />
-            <circle cx={X(l.low.off)} cy={Y(l.low.bal)} r={4.5} fill={negative ? 'var(--danger-solid)' : 'var(--warn-solid)'} stroke="var(--surface)" strokeWidth={2} />
-            <text x={lowLabel.x} y={lowLabel.y + 12} fontSize={11.5} fontWeight={600} fill={negative ? 'var(--danger)' : 'var(--warn)'} style={{ fontVariantNumeric: 'tabular-nums' }}>Low {fmtMoney(l.low.bal)}, {cal.label(l.low.off)}</text>
-            <text x={X(end) + 8} y={Y(l.end) + 4} fontSize={12} fontWeight={600} fill="var(--ink)" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(l.end)}</text>
-            {/* A pill pushed off the line keeps a thin tie back to it. */}
-            {placed.filter((c) => Math.abs(c.y + CHIP_H / 2 - c.anchorY) > CHIP_H / 2).map((c) => <line key={c.key} x1={X(c.off)} x2={X(c.off)} y1={c.anchorY} y2={c.y + CHIP_H / 2} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />)}
-            {placed.map((c) => {
-              const inflow = c.amount > 0
-              const active = dragKey === `${l.id}/${c.key}`
-              const movable = canDrag && !!c.move
-              return (
-                <g key={c.key} opacity={c.off <= 0 ? 0.6 : 1} style={{ cursor: movable ? 'ew-resize' : 'default' }} onPointerDown={movable ? (e) => { e.preventDefault(); onDragStart(l.id, c) } : undefined}>
-                  <rect x={c.x} y={c.y} width={c.width} height={CHIP_H} rx={10} fill={inflow ? 'var(--ok-soft)' : 'var(--surface-2)'} stroke={active ? 'var(--accent)' : inflow ? 'var(--ok-line)' : 'var(--line-strong)'} strokeWidth={active ? 2 : 1} />
-                  <text x={c.x + c.width / 2} y={c.y + CHIP_H / 2 + 1} fontSize={11} fontWeight={500} textAnchor="middle" dominantBaseline="middle" fill={inflow ? 'var(--ok)' : 'var(--ink)'} style={{ fontVariantNumeric: 'tabular-nums' }}>{c.text}</text>
-                </g>
-              )
-            })}
+            <text x={L + PLOT_W + 8} y={Y(edge) + 4} fontSize={12} fontWeight={600} fill="var(--ink)" style={{ fontVariantNumeric: 'tabular-nums' }}>{fmtMoney(edge)}</text>
+            {/* Everything below moves with the dates when the chart is pulled. */}
+            <g clipPath={`url(#${clip})`}>
+              {l.start < 0 && <rect x={X(l.start)} y={top} width={X(Math.min(0, lastOff)) - X(l.start)} height={PLOT_H} fill="var(--surface-2)" opacity={0.6} />}
+              {offs.map((o) => {
+                const firstOfMonth = cal.dateAt(o).getDate() === 1
+                if (!firstOfMonth && !even(o)) return null
+                return <line key={o} x1={X(o)} x2={X(o)} y1={top} y2={top + PLOT_H} stroke={firstOfMonth ? 'var(--line-strong)' : 'var(--line)'} strokeWidth={1} />
+              })}
+              {offs.filter(even).map((o) => <text key={o} x={X(o)} y={top + PLOT_H + 14} fontSize={11} textAnchor="middle" fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getDate()}</text>)}
+              {todayIn && <line x1={X(0)} x2={X(0)} y1={top} y2={top + PLOT_H} stroke="var(--accent)" strokeWidth={1.5} />}
+              <path d={`${d} L${X(lastOff)},${top + PLOT_H} L${X(l.start)},${top + PLOT_H} Z`} fill={LINE[l.kind]} opacity={0.07} />
+              <path d={d} fill="none" stroke={LINE[l.kind]} strokeWidth={2.5} strokeLinejoin="round" />
+              <circle cx={X(l.low.off)} cy={Y(l.low.bal)} r={4.5} fill={negative ? 'var(--danger-solid)' : 'var(--warn-solid)'} stroke="var(--surface)" strokeWidth={2} />
+              <text x={lowLabel.x} y={lowLabel.y + 12} fontSize={11.5} fontWeight={600} fill={negative ? 'var(--danger)' : 'var(--warn)'} style={{ fontVariantNumeric: 'tabular-nums' }}>Low {fmtMoney(l.low.bal)}, {cal.label(l.low.off)}</text>
+              {/* A pill pushed off the line keeps a thin tie back to it. */}
+              {placed.filter((c) => Math.abs(c.y + CHIP_H / 2 - c.anchorY) > CHIP_H / 2).map((c) => <line key={c.key} x1={X(c.off)} x2={X(c.off)} y1={c.anchorY} y2={c.y + CHIP_H / 2} stroke="var(--ink-3)" strokeWidth={1} strokeDasharray="2 3" />)}
+              {placed.map((c) => {
+                const inflow = c.amount > 0
+                const active = dragKey === `${l.id}/${c.key}`
+                const movable = canDrag && !!c.move
+                return (
+                  <g key={c.key} opacity={c.off <= 0 ? 0.6 : 1} style={{ cursor: movable ? 'ew-resize' : undefined }} onPointerDown={movable ? (e) => { e.preventDefault(); e.stopPropagation(); onDragStart(l.id, c) } : undefined}>
+                    <rect x={c.x} y={c.y} width={c.width} height={CHIP_H} rx={10} fill={inflow ? 'var(--ok-soft)' : 'var(--surface-2)'} stroke={active ? 'var(--accent)' : inflow ? 'var(--ok-line)' : 'var(--line-strong)'} strokeWidth={active ? 2 : 1} />
+                    <text x={c.x + c.width / 2} y={c.y + CHIP_H / 2 + 1} fontSize={11} fontWeight={500} textAnchor="middle" dominantBaseline="middle" fill={inflow ? 'var(--ok)' : 'var(--ink)'} style={{ fontVariantNumeric: 'tabular-nums' }}>{c.text}</text>
+                  </g>
+                )
+              })}
+              {/* Dates and pills fade out at the edges instead of being cut off. */}
+              <rect x={L} y={top - 2} width={26} height={PLOT_H + 22} fill={`url(#${clip}-l)`} pointerEvents="none" />
+              <rect x={L + PLOT_W - 26} y={top - 2} width={26} height={PLOT_H + 22} fill={`url(#${clip}-r)`} pointerEvents="none" />
+            </g>
           </g>
         )
       })}
     </svg>
-  )
-}
-
-/** The whole time control: one thin full-width slider with faded month names under it. */
-function TimeSlider({ today, start, min, max, onChange }: { today: Date; start: number; min: number; max: number; onChange: (start: number) => void }) {
-  const cal = calendar(today)
-  const pct = (off: number) => (max > min ? ((off - min) / (max - min)) * 100 : 50)
-  const months: { off: number; label: string }[] = []
-  const first = cal.dateAt(min)
-  for (let d = new Date(first.getFullYear(), first.getMonth() + (first.getDate() === 1 ? 0 : 1), 1); cal.offsetOf(d) <= max; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
-    months.push({ off: cal.offsetOf(d), label: d.getMonth() === 0 ? `${MONTH_NAMES[0]} ${d.getFullYear()}` : MONTH_NAMES[d.getMonth()] })
-  }
-  const every = Math.max(1, Math.ceil(months.length / 14))
-  const todayOn = min <= 0 && max >= 0
-  return (
-    <div className="mb-4">
-      <input type="range" min={min} max={max} step={1} value={start} disabled={max <= min} onChange={(e) => onChange(Number(e.target.value))}
-        aria-label="Scroll the timeline" aria-valuetext={`${cal.label(start)} to ${cal.label(start + SPAN)}`} className="block h-1 w-full cursor-pointer appearance-none rounded-full bg-surface-3 accent-accent" />
-      <div className="relative mt-2 h-4 text-[11px] text-ink-2">
-        {months.filter((m, i) => i % every === 0 && (!todayOn || Math.abs(pct(m.off) - pct(0)) > 6)).map((m) => <span key={m.off} className="absolute -translate-x-1/2 whitespace-nowrap opacity-50" style={{ left: `${pct(m.off)}%` }}>{m.label}</span>)}
-        {todayOn && <button type="button" className="absolute -translate-x-1/2 whitespace-nowrap rounded bg-canvas px-1 font-medium text-accent-text" style={{ left: `${pct(0)}%` }} onClick={() => onChange(clamp(-7, min, max))}>Today</button>}
-      </div>
-    </div>
   )
 }
 
@@ -309,11 +331,16 @@ export default function CashFlowClient() {
     }
     return [lo, Math.max(lo, hi - SPAN)]
   }, [sides, cal])
-  const [wanted, setStart] = useState(-7)
-  const start = clamp(wanted, min, max)
+  // Left edge of the chart in days from today. It follows the hand exactly while
+  // the chart is being pulled, and rests on a whole day.
+  const home = clamp(-7, min, max)
+  const [wanted, setView] = useState(-7)
+  const view = clamp(wanted, min, max)
+  const start = Math.round(view)
+  const laneStart = Math.floor(view) - 1
   const [drag, setDrag] = useState<Drag | null>(null)
 
-  const lanes = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, start, SPAN, drag)), [sides, rates, today, start, drag])
+  const lanes = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, laneStart, SPAN + 3, drag, 1)), [sides, rates, today, laneStart, drag])
   // The headline never depends on where the timeline is scrolled: always the next 30 days from today.
   const ahead = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, 0, 30, null)), [sides, rates, today])
   const tight = ahead.reduce((a, b) => (b.low.bal < a.low.bal ? b : a))
@@ -354,14 +381,14 @@ export default function CashFlowClient() {
         { label: `${l.name} in 30 days`, value: fmtMoney(l.end), sub: cal.label(30), neg: l.end < 0 },
       ])} />
 
-      <Card className="mb-4" title={`${cal.label(start) === 'today' ? 'Today' : cal.label(start)} to ${cal.label(start + SPAN)}`}>
-        <TimeSlider today={today} start={start} min={min} max={max} onChange={setStart} />
+      <Card className="mb-4" title={`${cal.label(start) === 'today' ? 'Today' : cal.label(start)} to ${cal.label(start + SPAN)}`}
+        action={Math.abs(view - home) > 0.5 ? <button type="button" className="h-7 rounded-md border border-line-strong bg-surface px-2.5 text-[12px] text-ink hover:bg-surface-2" onClick={() => setView(home)}>Back to today</button> : undefined}>
         <div className="overflow-x-auto">
-          <Timeline lanes={lanes} today={today} start={start} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} canDrag={!readOnly}
+          <Timeline lanes={lanes} today={today} view={view} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} canDrag={!readOnly}
             onDragStart={(laneId, chip) => chip.move && setDrag({ ...chip.move, side: laneId, key: chip.key, from: cal.dateAt(chip.off).getDate(), day: cal.dateAt(chip.off).getDate() })}
-            onDragTo={dragTo} onDragEnd={dragEnd} />
+            onDragTo={dragTo} onDragEnd={dragEnd} onPan={(v, settle) => setView(settle ? Math.round(clamp(v, min, max)) : clamp(v, min, max))} />
         </div>
-        <p className="mt-2 text-[12px] text-ink-2">Lines and amounts come from the Income and Expenses pages. Drag a pill left or right to change the day it lands that month. The shaded part is before today.</p>
+        <p className="mt-2 text-[12px] text-ink-2">Pull the chart left or right to move through time. Drag a pill to change the day it lands that month. Lines and amounts come from the Income and Expenses pages; the shaded part is before today.</p>
       </Card>
     </div>
   )
