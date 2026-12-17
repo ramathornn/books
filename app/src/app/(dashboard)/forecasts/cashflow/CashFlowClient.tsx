@@ -32,6 +32,7 @@ interface Side {
 
 const SPAN = 30 // days on screen
 const W = 1100, L = 78, R = 84, PLOT_W = W - L - R, PLOT_H = 240, PLOT_PAD = 16, CHIP_H = 20, CHIP_GAP = 3
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const signed = (n: number) => `${n < 0 ? '−' : '+'}${fmtMoney(Math.abs(n))}`
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
@@ -113,8 +114,10 @@ function placeOnLine(chips: Chip[], X: (off: number) => number, lineY: (c: Chip)
 
 const LINE: Record<ForecastData['kind'], string> = { business: 'var(--accent)', personal: 'var(--ok-solid)' }
 
-function Timeline({ lanes, today, view, span, dragKey, canDrag, onDragStart, onDragTo, onDragEnd, onPan }: {
+function Timeline({ lanes, today, view, span, dragKey, dropAt, canDrag, onDragStart, onDragTo, onDragEnd, onPan }: {
   lanes: Lane[]; today: Date; view: number; span: number; dragKey: string | null; canDrag: boolean
+  /** While a pill is held: the lane it belongs to and the day it would land on if dropped now. */
+  dropAt: { laneId: string; off: number } | null
   onDragStart: (laneId: string, chip: Chip) => void; onDragTo: (off: number) => void; onDragEnd: () => void
   /** The chart was pulled: `view` is the new left edge in days from today; `settle` is true once it is let go. */
   onPan: (view: number, settle: boolean) => void
@@ -124,6 +127,7 @@ function Timeline({ lanes, today, view, span, dragKey, canDrag, onDragStart, onD
   const grip = useRef<{ x: number; view: number; daysPerPx: number } | null>(null)
   const [held, setHeld] = useState(false)
   const X = (off: number) => L + ((off - view) / span) * PLOT_W
+  const dayW = PLOT_W / span
   const tops: number[] = []
   let height = 22
   for (let i = 0; i < lanes.length; i++) { tops.push(height + 26); height += PLOT_H + 70 }
@@ -203,6 +207,8 @@ function Timeline({ lanes, today, view, span, dragKey, canDrag, onDragStart, onD
               })}
               {offs.filter(even).map((o) => <text key={o} x={X(o)} y={top + PLOT_H + 14} fontSize={11} textAnchor="middle" fill="var(--ink-2)">{MONTH_NAMES[cal.dateAt(o).getMonth()]} {cal.dateAt(o).getDate()}</text>)}
               {todayIn && <line x1={X(0)} x2={X(0)} y1={top} y2={top + PLOT_H} stroke="var(--accent)" strokeWidth={1.5} />}
+              {/* The day a held pill would land on: a lit column in every lane, so both balances can be read off it. */}
+              {dropAt && <rect x={X(dropAt.off) - dayW / 2} y={top} width={dayW} height={PLOT_H} fill="var(--accent)" opacity={dropAt.laneId === l.id ? 0.16 : 0.07} />}
               <path d={`${d} L${X(lastOff)},${top + PLOT_H} L${X(l.start)},${top + PLOT_H} Z`} fill={LINE[l.kind]} opacity={0.07} />
               <path d={d} fill="none" stroke={LINE[l.kind]} strokeWidth={2.5} strokeLinejoin="round" />
               <circle cx={X(l.low.off)} cy={Y(l.low.bal)} r={4.5} fill={negative ? 'var(--danger-solid)' : 'var(--warn-solid)'} stroke="var(--surface)" strokeWidth={2} />
@@ -220,6 +226,13 @@ function Timeline({ lanes, today, view, span, dragKey, canDrag, onDragStart, onD
                   </g>
                 )
               })}
+              {dropAt && dropAt.laneId === l.id && (
+                <g pointerEvents="none">
+                  <line x1={X(dropAt.off)} x2={X(dropAt.off)} y1={top} y2={top + PLOT_H} stroke="var(--accent)" strokeWidth={1} strokeDasharray="3 3" />
+                  <rect x={X(dropAt.off) - 44} y={top + PLOT_H + 2} width={88} height={18} rx={9} fill="var(--accent)" />
+                  <text x={X(dropAt.off)} y={top + PLOT_H + 12} fontSize={11} fontWeight={600} textAnchor="middle" dominantBaseline="middle" fill="white">{WEEKDAY[cal.dateAt(dropAt.off).getDay()]}, {MONTH_NAMES[cal.dateAt(dropAt.off).getMonth()]} {cal.dateAt(dropAt.off).getDate()}</text>
+                </g>
+              )}
               {/* Dates and pills fade out at the edges instead of being cut off. */}
               <rect x={L} y={top - 2} width={26} height={PLOT_H + 22} fill={`url(#${clip}-l)`} pointerEvents="none" />
               <rect x={L + PLOT_W - 26} y={top - 2} width={26} height={PLOT_H + 22} fill={`url(#${clip}-r)`} pointerEvents="none" />
@@ -345,6 +358,12 @@ export default function CashFlowClient() {
   const ahead = useMemo(() => sides.map((s) => buildLane(s.data, rates, today, 0, 30, null)), [sides, rates, today])
   const tight = ahead.reduce((a, b) => (b.low.bal < a.low.bal ? b : a))
 
+  const dropAt = useMemo(() => {
+    if (!drag) return null
+    const month = parseMonthLabel(sides.find((s) => s.data.id === drag.side)?.data.months[drag.monthIdx])
+    return month ? { laneId: drag.side, off: cal.offsetOf(new Date(month.year, month.month, drag.day)) } : null
+  }, [drag, sides, cal])
+
   const dragTo = (off: number) => {
     if (!drag) return
     const side = sides.find((s) => s.data.id === drag.side)
@@ -384,7 +403,7 @@ export default function CashFlowClient() {
       <Card className="mb-4" title={`${cal.label(start) === 'today' ? 'Today' : cal.label(start)} to ${cal.label(start + SPAN)}`}
         action={Math.abs(view - home) > 0.5 ? <button type="button" className="h-7 rounded-md border border-line-strong bg-surface px-2.5 text-[12px] text-ink hover:bg-surface-2" onClick={() => setView(home)}>Back to today</button> : undefined}>
         <div className="overflow-x-auto">
-          <Timeline lanes={lanes} today={today} view={view} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} canDrag={!readOnly}
+          <Timeline lanes={lanes} today={today} view={view} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} dropAt={dropAt} canDrag={!readOnly}
             onDragStart={(laneId, chip) => chip.move && setDrag({ ...chip.move, side: laneId, key: chip.key, from: cal.dateAt(chip.off).getDate(), day: cal.dateAt(chip.off).getDate() })}
             onDragTo={dragTo} onDragEnd={dragEnd} onPan={(v, settle) => setView(settle ? Math.round(clamp(v, min, max)) : clamp(v, min, max))} />
         </div>
