@@ -401,7 +401,8 @@ export default function CashFlowClient() {
       ])} />
 
       <Card className="mb-4" title={`${cal.label(start) === 'today' ? 'Today' : cal.label(start)} to ${cal.label(start + SPAN)}`}
-        action={Math.abs(view - home) > 0.5 ? <button type="button" className="h-7 rounded-md border border-line-strong bg-surface px-2.5 text-[12px] text-ink hover:bg-surface-2" onClick={() => setView(home)}>Back to today</button> : undefined}>
+        // Always in the layout, only hidden, so the card does not change height when it appears.
+        action={<button type="button" disabled={Math.abs(view - home) <= 0.5} className="h-7 rounded-md border border-line-strong bg-surface px-2.5 text-[12px] text-ink transition-opacity hover:bg-surface-2 disabled:pointer-events-none disabled:opacity-0" onClick={() => setView(home)}>Back to today</button>}>
         <div className="overflow-x-auto">
           <Timeline lanes={lanes} today={today} view={view} span={SPAN} dragKey={drag ? `${drag.side}/${drag.key}` : null} dropAt={dropAt} canDrag={!readOnly}
             onDragStart={(laneId, chip) => chip.move && setDrag({ ...chip.move, side: laneId, key: chip.key, from: cal.dateAt(chip.off).getDate(), day: cal.dateAt(chip.off).getDate() })}
