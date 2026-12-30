@@ -50,7 +50,10 @@ export default async function PaymentsPage({
     })
   }
 
-  if (adv.clientId) andClauses.push({ clientId: adv.clientId })
+  // Comma-separated: the Advanced Search client filter is a multi-select
+  const clientIds = adv.clientId.split(',').filter(Boolean)
+  if (clientIds.length === 1) andClauses.push({ clientId: clientIds[0] })
+  else if (clientIds.length > 1) andClauses.push({ clientId: { in: clientIds } })
   if (adv.paymentMethod) andClauses.push({ paymentMethod: adv.paymentMethod })
   if (adv.source) andClauses.push({ source: adv.source })
   if (adv.currency) andClauses.push({ currency: adv.currency })

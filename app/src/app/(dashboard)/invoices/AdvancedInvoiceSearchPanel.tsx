@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import DateRangeField from '@/components/ui/DateRangeField'
+import MultiSelectCombobox from '@/components/ui/MultiSelectCombobox'
 
 export interface AdvancedInvoiceFilters {
   status: string
@@ -168,6 +169,18 @@ export default function AdvancedInvoiceSearchPanel({
     }
   }, [open])
 
+  const clientOptions = useMemo(
+    () =>
+      clients.map((c) => ({
+        id: c.id,
+        label:
+          c.organization ||
+          `${c.firstName} ${c.lastName}`.trim() ||
+          'Unnamed',
+      })),
+    [clients]
+  )
+
   const status = filters.status
   const selectedStatuses = status ? status.split(',').filter(Boolean) : []
   function toggleStatus(value: string) {
@@ -264,26 +277,19 @@ export default function AdvancedInvoiceSearchPanel({
           </Field>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
-            <Field label="Client">
-              <select
-                value={filters.clientId}
-                onChange={(e) => patch({ clientId: e.target.value })}
-                className={inputCls + ' bg-surface'}
-              >
-                <option value="">All clients</option>
-                {clients.map((c) => {
-                  const label =
-                    c.organization ||
-                    `${c.firstName} ${c.lastName}`.trim() ||
-                    'Unnamed'
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {label}
-                    </option>
-                  )
-                })}
-              </select>
-            </Field>
+            {/* Not a <Field>: a wrapping <label> would forward stray clicks
+                to the first pill's remove button. */}
+            <div>
+              <span className="block text-xs text-ink-2 mb-1">Client</span>
+              <MultiSelectCombobox
+                ariaLabel="Client"
+                placeholder="All clients"
+                emptyText="No clients match"
+                options={clientOptions}
+                value={filters.clientId.split(',').filter(Boolean)}
+                onChange={(ids) => patch({ clientId: ids.join(',') })}
+              />
+            </div>
             <Field label="Currency">
               <select
                 value={filters.currency}

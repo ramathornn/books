@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import DateRangeField from '@/components/ui/DateRangeField'
+import MultiSelectCombobox from '@/components/ui/MultiSelectCombobox'
 
 export interface AdvancedEstimateFilters {
   status: string
@@ -214,26 +215,25 @@ export default function AdvancedEstimateSearchPanel({
                 ))}
               </select>
             </Field>
-            <Field label="Client">
-              <select
-                value={clientId}
-                onChange={(e) => setClientId(e.target.value)}
-                className={inputCls + ' bg-surface'}
-              >
-                <option value="">All clients</option>
-                {clients.map((c) => {
-                  const label =
+            {/* Not a <Field>: a wrapping <label> would forward stray clicks
+                to the first pill's remove button. */}
+            <div>
+              <span className="block text-xs text-ink-2 mb-1">Client</span>
+              <MultiSelectCombobox
+                ariaLabel="Client"
+                placeholder="All clients"
+                emptyText="No clients match"
+                options={clients.map((c) => ({
+                  id: c.id,
+                  label:
                     c.organization ||
                     `${c.firstName} ${c.lastName}`.trim() ||
-                    'Unnamed'
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {label}
-                    </option>
-                  )
-                })}
-              </select>
-            </Field>
+                    'Unnamed',
+                }))}
+                value={clientId.split(',').filter(Boolean)}
+                onChange={(ids) => setClientId(ids.join(','))}
+              />
+            </div>
             <Field label="Currency">
               <select
                 value={currency}

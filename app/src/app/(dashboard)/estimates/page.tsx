@@ -59,7 +59,10 @@ export default async function EstimatesPage({
   }
 
   if (adv.status) andClauses.push({ status: adv.status })
-  if (adv.clientId) andClauses.push({ clientId: adv.clientId })
+  // Comma-separated: the Advanced Search client filter is a multi-select
+  const clientIds = adv.clientId.split(',').filter(Boolean)
+  if (clientIds.length === 1) andClauses.push({ clientId: clientIds[0] })
+  else if (clientIds.length > 1) andClauses.push({ clientId: { in: clientIds } })
   if (adv.currency) andClauses.push({ currency: adv.currency })
 
   if (adv.dateIssuedFrom || adv.dateIssuedTo) {
